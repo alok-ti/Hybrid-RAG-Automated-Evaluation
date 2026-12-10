@@ -1,0 +1,13 @@
+services:
+  backend:
+    volumes:
+      - ./backend/app:/app/backend/app:ro
+      - ./backend/migrations:/app/backend/migrations:ro
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    volumes:
+      - ./backend/app:/app/backend/app:ro
