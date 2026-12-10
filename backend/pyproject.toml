@@ -1,0 +1,54 @@
+[project]
+name = "codebase-rag-engine"
+version = "0.1.0"
+description = "Codebase RAG Engine backend"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.32.1",
+    "pydantic==2.10.4",
+    "pydantic-settings==2.7.1",
+    "sqlalchemy==2.0.36",
+    "asyncpg==0.30.0",
+    "alembic==1.14.1",
+    "redis==5.2.1",
+    "qdrant-client==1.12.2",
+    "structlog==24.4.0",
+    "httpx==0.28.1",
+    "python-dotenv==1.0.1",
+    "sentence-transformers==3.3.1",
+    "tree-sitter==0.23.2",
+    "tree-sitter-python==0.23.6",
+    "tree-sitter-javascript==0.23.1",
+    "tree-sitter-typescript==0.23.2",
+    "tree-sitter-go==0.23.4",
+    "tree-sitter-java==0.23.5",
+    "tree-sitter-rust==0.23.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.4",
+    "pytest-asyncio==0.24.0",
+    "ruff==0.8.4",
+    "mypy==1.14.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

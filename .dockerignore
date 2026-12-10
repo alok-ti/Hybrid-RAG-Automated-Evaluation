@@ -1,0 +1,23 @@
+# Git metadata and local secrets
+.git
+.gitignore
+.env
+.env.*
+
+# Python build and test artifacts
+**/__pycache__/
+**/*.py[cod]
+**/.venv/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+
+# Frontend dependencies and builds
+**/node_modules/
+**/.next/
+**/out/
+
+# Datasets, models, and local repository clones
+**/data/
+**/models/
+**/.cache/
