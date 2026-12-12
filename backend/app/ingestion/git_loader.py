@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import signal
 import tempfile
 from collections.abc import Sequence
@@ -68,18 +69,25 @@ class GitLoader:
         url: str,
         branch: str | None = None,
         *,
+        revision: str | None = None,
         local_path: Path | None = None,
     ) -> str:
-        """Clone or shallow-sync a GitHub repository and return its checked-out SHA.
+        """Clone or shallow-sync a repository, optionally checking out an exact SHA.
 
         A local source is accepted only when ``allow_local`` is enabled. The
         public GitHub URL remains the repository identity even in local tests.
+        ``revision`` accepts only a full lowercase SHA-1; it is fetched by that
+        object ID and verified after checkout rather than interpreted as a ref.
         """
         repository = parse_github_url(url)
         if local_path is not None and not self.allow_local:
             raise LocalRepositoryDisabledError("Local Git sources are disabled")
+        if branch is not None and revision is not None:
+            raise GitOperationError("Branch and exact revision selection are mutually exclusive")
         if branch is not None:
             await self._validate_branch(branch, repository.repo_id)
+        if revision is not None and re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+            raise GitOperationError("Pinned revision must be a full lowercase SHA-1")
 
         source = repository.canonical_url
         local_source: Path | None = None
@@ -98,22 +106,40 @@ class GitLoader:
             source = str(local_source)
             await self._validate_local_source(local_source, repository.repo_id)
 
+        checkout_started = False
+        repo_dir = self.repo_root / repository.repo_id
         try:
             await asyncio.to_thread(self.repo_root.mkdir, parents=True, exist_ok=True)
+            checkout_started = True
             self._active_repo_id = repository.repo_id
-            repo_dir = self.repo_root / repository.repo_id
             if repo_dir.exists():
                 await self._sync_existing(
                     repo_dir, source, branch, repository.repo_id, local_source
                 )
             else:
                 await self._clone_new(repo_dir, source, branch, repository.repo_id, local_source)
+            if revision is not None:
+                await self._checkout_revision(
+                    repo_dir,
+                    revision,
+                    repository.repo_id,
+                    allow_file_protocol=local_source is not None,
+                )
             head_sha = await self._head_sha(repo_dir, repository.repo_id)
+            if revision is not None and head_sha != revision:
+                raise GitOperationError("Repository checkout did not match the pinned SHA")
             await self.list_files(head_sha, repository=repository)
             return head_sha
-        except (GitOperationError, RepositoryLimitError):
+        except RepositoryLimitError:
+            await self._remove_failed_checkout(repository.repo_id)
+            raise
+        except GitOperationError:
+            if checkout_started:
+                await self._remove_failed_checkout(repository.repo_id)
             raise
         except OSError as exc:
+            if checkout_started:
+                await self._remove_failed_checkout(repository.repo_id)
             logger.exception(
                 "repository_checkout_failed",
                 repo_id=repository.repo_id,
@@ -154,6 +180,92 @@ class GitLoader:
             stage="diff",
         )
         return await asyncio.to_thread(_parse_changed_files, output)
+
+    async def read_file_at_sha(
+        self,
+        repo_id: str,
+        sha: str,
+        path: str,
+    ) -> bytes:
+        """Read one regular tracked blob by immutable object ID and literal Git path.
+
+        The caller-supplied path is validated and resolved through ``ls-tree``;
+        it is never joined to the checkout filesystem or used as a revision.
+        Symlinks, submodules, missing paths, and oversized files are rejected.
+        """
+        _validate_sha(sha)
+        normalized_repo_id = self._resolve_repo_id(repo_id)
+        validate_repository_path(path)
+        repo_dir = self.repo_root / normalized_repo_id
+        output = await self._run_git(
+            [
+                "ls-tree",
+                "-r",
+                "-z",
+                "-l",
+                "--full-tree",
+                "--end-of-options",
+                sha,
+                "--",
+                f":(literal){path}",
+            ],
+            cwd=repo_dir,
+            repo_id=normalized_repo_id,
+            stage="safe_context_tree_lookup",
+        )
+        matches = [entry for entry in output.split(b"\0") if entry]
+        if len(matches) != 1:
+            raise GitOperationError("Git context path is not a single tracked file")
+        metadata, separator, raw_path = matches[0].partition(b"\t")
+        if not separator or _decode_git_path(raw_path) != path:
+            raise GitOperationError("Git context path did not match its tree entry")
+        try:
+            fields = metadata.decode("ascii", errors="strict").split(" ", 3)
+        except UnicodeDecodeError as exc:
+            raise GitOperationError("Git returned malformed context metadata") from exc
+        if len(fields) != 4:
+            raise GitOperationError("Git returned incomplete context metadata")
+        mode, object_type, object_id, raw_size = fields
+        if mode in {"120000", "160000"} or object_type != "blob":
+            raise GitOperationError("Git context path is not a regular source file")
+        _validate_sha(object_id)
+        try:
+            size_bytes = 0 if raw_size == "-" else int(raw_size)
+        except ValueError as exc:
+            raise GitOperationError("Git returned an invalid context file size") from exc
+        if size_bytes > self.settings.MAX_FILE_BYTES:
+            raise GitOperationError("Git context file exceeds the configured size limit")
+        return await self._run_git(
+            ["cat-file", "blob", object_id],
+            cwd=repo_dir,
+            repo_id=normalized_repo_id,
+            stage="safe_context_blob_read",
+        )
+
+    async def remove_clone(self, repo_id: str) -> bool:
+        """Remove a repository checkout only when it resolves beneath ``REPOS_DIR``."""
+        normalized_repo_id = self._resolve_repo_id(repo_id)
+        try:
+            root = await asyncio.to_thread(self.repo_root.resolve, True)
+            candidate = root / normalized_repo_id
+            if not candidate.exists() and not candidate.is_symlink():
+                return False
+            resolved = await asyncio.to_thread(candidate.resolve, True)
+            resolved.relative_to(root)
+            if resolved == root or resolved.is_symlink():
+                raise ValueError("repository checkout is not a removable directory")
+            if not resolved.is_dir():
+                raise ValueError("repository checkout is not a directory")
+            await asyncio.to_thread(shutil.rmtree, resolved)
+            return True
+        except (OSError, ValueError) as exc:
+            logger.error(
+                "repository_checkout_cleanup_failed",
+                repo_id=normalized_repo_id,
+                stage="repo_cleanup",
+                error_type=type(exc).__name__,
+            )
+            raise GitOperationError("Repository checkout could not be safely removed") from exc
 
     async def list_files(
         self,
@@ -199,7 +311,7 @@ class GitLoader:
                 raise GitOperationError("Git returned an incomplete tree entry")
             mode, object_type, _, raw_size = metadata_fields
             path = _decode_git_path(raw_path)
-            _validate_relative_path(path)
+            validate_repository_path(path)
             if object_type not in {"blob", "commit"}:
                 continue
             try:
@@ -264,6 +376,18 @@ class GitLoader:
             )
             raise RepositoryLimitError("Repository exceeds the configured source-size limit")
         return entries
+
+    async def _remove_failed_checkout(self, repo_id: str) -> None:
+        """Best-effort remove partial or over-limit state without hiding the cause."""
+        try:
+            await self.remove_clone(repo_id)
+        except GitOperationError as exc:
+            logger.error(
+                "failed_repository_checkout_cleanup_failed",
+                repo_id=repo_id,
+                stage="clone_cleanup",
+                error_type=type(exc).__name__,
+            )
 
     async def _clone_new(
         self,
@@ -339,6 +463,30 @@ class GitLoader:
             repo_id=repo_id,
             stage="checkout_reset",
             allow_file_protocol=local_source is not None,
+        )
+
+    async def _checkout_revision(
+        self,
+        repo_dir: Path,
+        revision: str,
+        repo_id: str,
+        *,
+        allow_file_protocol: bool,
+    ) -> None:
+        """Fetch and detach at one exact commit object ID, never a symbolic ref."""
+        await self._run_git(
+            ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", revision],
+            cwd=repo_dir,
+            repo_id=repo_id,
+            stage="fetch_pinned_revision",
+            allow_file_protocol=allow_file_protocol,
+        )
+        await self._run_git(
+            ["reset", "--hard", "FETCH_HEAD"],
+            cwd=repo_dir,
+            repo_id=repo_id,
+            stage="checkout_pinned_revision",
+            allow_file_protocol=allow_file_protocol,
         )
 
     async def _head_sha(self, repo_dir: Path, repo_id: str) -> str:
@@ -478,10 +626,12 @@ def _validate_sha(sha: str) -> None:
         raise GitOperationError("Git revision must be a full hexadecimal object ID")
 
 
-def _validate_relative_path(path: str) -> None:
+def validate_repository_path(path: str) -> None:
     pure_path = PurePosixPath(path)
     if (
         not path
+        or "\x00" in path
+        or "\\" in path
         or pure_path.is_absolute()
         or any(part in {"", ".", ".."} for part in path.split("/"))
     ):
@@ -490,7 +640,7 @@ def _validate_relative_path(path: str) -> None:
 
 def _decode_git_path(raw_path: bytes) -> str:
     path = os.fsdecode(raw_path)
-    _validate_relative_path(path)
+    validate_repository_path(path)
     return path
 
 

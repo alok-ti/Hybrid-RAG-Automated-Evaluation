@@ -15,7 +15,9 @@ COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --locked --no-dev
 
 COPY backend/app ./app
+COPY backend/prompts ./prompts
 COPY backend/migrations ./migrations
+COPY evals /app/evals
 COPY backend/alembic.ini ./alembic.ini
 
 RUN useradd --uid 10001 --user-group --create-home --shell /usr/sbin/nologin appuser \

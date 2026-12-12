@@ -1,4 +1,4 @@
-"""Unit tests for full/incremental orchestration with all externals faked."""
+"""Unit tests for full/incremental ingestion orchestration with fake externals."""
 
 from __future__ import annotations
 
@@ -40,13 +40,20 @@ class FakeGitLoader:
         self.sha = sha
         self.changes = ChangedFiles()
         self.diff_error: GitOperationError | None = None
-        self.clone_calls: list[str] = []
+        self.clone_calls: list[tuple[str, str | None]] = []
 
     async def ensure_clone(
-        self, url: str, branch: str | None = None, *, local_path: Path | None = None
+        self,
+        url: str,
+        branch: str | None = None,
+        *,
+        revision: str | None = None,
+        local_path: Path | None = None,
     ) -> str:
         assert url == REPO_URL
-        self.clone_calls.append(url)
+        self.clone_calls.append((url, revision))
+        if revision is not None:
+            assert revision == self.sha
         return self.sha
 
     async def list_files(
@@ -70,8 +77,10 @@ class FakeQdrantIndexer:
         self.embedder = embedder
         self.indexed: list[tuple[str, list[Chunk]]] = []
         self.deleted_paths: list[str] = []
+        self.commit_shas: list[tuple[str, str]] = []
         self.ensure_calls = 0
         self.fail_index = False
+        self.fail_commit_update = False
         self.stale_deleted = 0
 
     async def ensure_collection(self) -> None:
@@ -82,6 +91,11 @@ class FakeQdrantIndexer:
             raise IndexingError("simulated index failure")
         self.indexed.append((path, list(chunks)))
         return FileIndexResult(chunks_upserted=len(chunks), chunks_deleted=0, chunks_unchanged=0)
+
+    async def set_repo_commit_sha(self, repo_id: str, commit_sha: str) -> None:
+        if self.fail_commit_update:
+            raise IndexingError("simulated commit metadata update failure")
+        self.commit_shas.append((repo_id, commit_sha))
 
     async def delete_file(self, repo_id: str, path: str) -> int:
         self.deleted_paths.append(path)
@@ -162,6 +176,7 @@ async def test_full_index_reports_skip_reasons_and_commits_registry_after_succes
         "symlink": 1,
     }
     assert [path for path, _ in indexer.indexed] == ["src/auth_service.py"]
+    assert indexer.commit_shas == [(REPO_ID, SHA_ONE)]
     assert {"secrets/cloud.py", ".env", "src/escape.py"} <= set(indexer.deleted_paths)
     record = await registry.get(REPO_ID)
     assert record is not None
@@ -202,6 +217,7 @@ async def test_same_sha_rerun_is_idempotent_without_reprocessing_files(tmp_path:
     assert result.files_indexed == 0
     assert result.chunks_upserted == 0
     assert indexer.indexed == []
+    assert indexer.commit_shas == [(REPO_ID, SHA_ONE), (REPO_ID, SHA_ONE)]
     record = await registry.get(REPO_ID)
     assert record is not None and record.last_indexed_sha == SHA_ONE
 
@@ -231,39 +247,111 @@ async def test_incremental_run_indexes_only_changed_paths_and_deletes_removed_pa
     assert result.files_indexed == 1
     assert [path for path, _ in indexer.indexed] == ["src/changed.py"]
     assert "src/deleted.py" in indexer.deleted_paths
+    assert indexer.commit_shas[-1] == (REPO_ID, SHA_TWO)
     record = await registry.get(REPO_ID)
     assert record is not None and record.last_indexed_sha == SHA_TWO
 
 
 @pytest.mark.asyncio
-async def test_diff_failure_falls_back_to_full_reindex(tmp_path: Path) -> None:
+async def test_incremental_rename_indexes_new_path_and_deletes_old_path(tmp_path: Path) -> None:
     source_root = tmp_path / "checkout"
-    entry = make_entry(source_root, "src/auth.py", b"def auth():\n    return True\n")
-    pipeline, registry, git_loader, _ = make_pipeline(tmp_path, [entry])
+    old_entry = make_entry(source_root, "src/old_name.py", b"VALUE = 'before'\n")
+    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [old_entry])
     await pipeline.index_repo(REPO_URL)
+    indexer.indexed.clear()
+
+    renamed_entry = make_entry(source_root, "src/new_name.py", b"VALUE = 'after'\n")
+    git_loader.entries = [renamed_entry]
     git_loader.sha = SHA_TWO
-    git_loader.diff_error = GitOperationError("previous SHA unavailable")
+    git_loader.changes = ChangedFiles(added=("src/new_name.py",), deleted=("src/old_name.py",))
+
+    result = await pipeline.index_repo(REPO_URL)
+
+    assert result.mode == "incremental"
+    assert [path for path, _ in indexer.indexed] == ["src/new_name.py"]
+    assert "src/old_name.py" in indexer.deleted_paths
+    record = await registry.get(REPO_ID)
+    assert record is not None and record.last_indexed_sha == SHA_TWO
+
+
+@pytest.mark.asyncio
+async def test_incremental_diff_failure_falls_back_to_full_reindex(tmp_path: Path) -> None:
+    source_root = tmp_path / "checkout"
+    original = make_entry(source_root, "src/one.py", b"VALUE = 'one'\n")
+    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [original])
+    await pipeline.index_repo(REPO_URL)
+    next_entry = make_entry(source_root, "src/two.py", b"VALUE = 'two'\n")
+    git_loader.entries = [original, next_entry]
+    git_loader.sha = SHA_TWO
+    git_loader.diff_error = GitOperationError("shallow boundary")
 
     result = await pipeline.index_repo(REPO_URL)
 
     assert result.mode == "full"
-    assert result.files_seen == 1
+    assert "incremental_diff_failed" in result.full_reindex_reasons
+    assert {path for path, _ in indexer.indexed} == {"src/one.py", "src/two.py"}
     record = await registry.get(REPO_ID)
     assert record is not None and record.last_indexed_sha == SHA_TWO
 
 
 @pytest.mark.asyncio
-async def test_registry_sha_is_not_advanced_after_indexing_failure(tmp_path: Path) -> None:
+async def test_failed_index_does_not_advance_registry_sha(tmp_path: Path) -> None:
     source_root = tmp_path / "checkout"
-    entry = make_entry(source_root, "src/auth.py", b"def auth():\n    return True\n")
-    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [entry])
+    first = make_entry(source_root, "src/one.py", b"VALUE = 'one'\n")
+    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [first])
     await pipeline.index_repo(REPO_URL)
+    git_loader.entries = [make_entry(source_root, "src/one.py", b"VALUE = 'two'\n")]
     git_loader.sha = SHA_TWO
-    git_loader.changes = ChangedFiles(modified=("src/auth.py",))
+    git_loader.changes = ChangedFiles(modified=("src/one.py",))
     indexer.fail_index = True
 
-    with pytest.raises(IndexingError, match="simulated"):
+    with pytest.raises(IndexingError):
         await pipeline.index_repo(REPO_URL)
 
+    record = await registry.get(REPO_ID)
+    assert record is not None and record.last_indexed_sha == SHA_ONE
+
+
+@pytest.mark.asyncio
+async def test_failed_commit_metadata_update_does_not_advance_registry_sha(
+    tmp_path: Path,
+) -> None:
+    source_root = tmp_path / "checkout"
+    first = make_entry(source_root, "src/one.py", b"VALUE = 'one'\n")
+    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [first])
+    await pipeline.index_repo(REPO_URL)
+    git_loader.sha = SHA_TWO
+    git_loader.changes = ChangedFiles()
+    indexer.fail_commit_update = True
+
+    with pytest.raises(IndexingError, match="commit metadata update failure"):
+        await pipeline.index_repo(REPO_URL)
+
+    record = await registry.get(REPO_ID)
+    assert record is not None and record.last_indexed_sha == SHA_ONE
+
+
+@pytest.mark.asyncio
+async def test_exact_revision_requires_a_forced_full_reindex(tmp_path: Path) -> None:
+    entry = make_entry(tmp_path / "checkout", "src/one.py", b"VALUE = 'one'\n")
+    pipeline, _registry, git_loader, _indexer = make_pipeline(tmp_path, [entry])
+
+    with pytest.raises(ValueError, match="force_full=True"):
+        await pipeline.index_repo(REPO_URL, revision=SHA_ONE)
+
+    assert git_loader.clone_calls == []
+
+
+@pytest.mark.asyncio
+async def test_exact_revision_is_checked_out_and_fully_indexed(tmp_path: Path) -> None:
+    entry = make_entry(tmp_path / "checkout", "src/one.py", b"VALUE = 'one'\n")
+    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [entry])
+
+    result = await pipeline.index_repo(REPO_URL, force_full=True, revision=SHA_ONE)
+
+    assert result.mode == "full"
+    assert result.to_sha == SHA_ONE
+    assert git_loader.clone_calls == [(REPO_URL, SHA_ONE)]
+    assert [path for path, _chunks in indexer.indexed] == ["src/one.py"]
     record = await registry.get(REPO_ID)
     assert record is not None and record.last_indexed_sha == SHA_ONE

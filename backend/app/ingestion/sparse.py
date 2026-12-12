@@ -70,6 +70,14 @@ def to_sparse(
     return indices, [values_by_index[index] for index in indices]
 
 
-def sparse_vector_for_text(text: str, *, query: bool = False) -> tuple[list[int], list[float]]:
+def sparse_vector_for_text(
+    text: str,
+    *,
+    query: bool = False,
+    additional_tokens: list[str] | tuple[str, ...] = (),
+) -> tuple[list[int], list[float]]:
     """Share one tokenizer/vector path between document indexing and queries."""
-    return to_sparse(tokenize_code(text), query=query)
+    tokens = tokenize_code(text)
+    if additional_tokens:
+        tokens.extend(tokenize_code(" ".join(additional_tokens)))
+    return to_sparse(tokens, query=query)

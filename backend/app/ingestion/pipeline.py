@@ -43,6 +43,7 @@ class IndexResult:
     chunks_upserted: int
     chunks_deleted: int
     chunks_unchanged: int
+    full_reindex_reasons: tuple[str, ...] = ()
     timings_ms: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
@@ -82,8 +83,13 @@ class IngestionPipeline:
         url: str,
         force_full: bool = False,
         progress_cb: ProgressCallback | None = None,
+        *,
+        advance_registry: bool = True,
+        revision: str | None = None,
     ) -> IndexResult:
-        """Index one canonical GitHub repository and advance its SHA on success."""
+        """Index one repository, optionally pinning the source to an exact commit SHA."""
+        if revision is not None and not force_full:
+            raise ValueError("an exact pinned revision must be indexed with force_full=True")
         total_started = time.perf_counter()
         repository = parse_github_url(url)
         current_stage = JobStage.CLONING
@@ -103,22 +109,32 @@ class IngestionPipeline:
         try:
             registry_started = time.perf_counter()
             previous = await self.registry.get(repository.repo_id)
-            await self.registry.upsert(
-                RepoRecord(
-                    repo_id=repository.repo_id,
-                    canonical_url=repository.canonical_url,
-                    owner=repository.owner,
-                    name=repository.name,
+            if advance_registry:
+                await self.registry.upsert(
+                    RepoRecord(
+                        repo_id=repository.repo_id,
+                        canonical_url=repository.canonical_url,
+                        owner=repository.owner,
+                        name=repository.name,
+                    )
                 )
-            )
             timings["registry_ms"] += _elapsed_ms(registry_started)
 
             await _emit_progress(progress_cb, JobStage.CLONING, 0, 1)
             clone_started = time.perf_counter()
-            to_sha = await self.git_loader.ensure_clone(
-                repository.canonical_url,
-                local_path=self.local_path,
-            )
+            if revision is None:
+                to_sha = await self.git_loader.ensure_clone(
+                    repository.canonical_url,
+                    local_path=self.local_path,
+                )
+            else:
+                to_sha = await self.git_loader.ensure_clone(
+                    repository.canonical_url,
+                    revision=revision,
+                    local_path=self.local_path,
+                )
+            if revision is not None and to_sha != revision:
+                raise GitOperationError("Repository checkout did not match the pinned SHA")
             timings["clone_ms"] = _elapsed_ms(clone_started)
             await _emit_progress(progress_cb, JobStage.CLONING, 1, 1)
 
@@ -180,6 +196,14 @@ class IngestionPipeline:
                         error_type=type(exc).__name__,
                     )
                     full_reindex = True
+                    full_reasons.append("incremental_diff_failed")
+                    logger.warning(
+                        "incremental_full_reindex_reason",
+                        repo_id=repository.repo_id,
+                        stage=JobStage.DIFFING.value,
+                        reason="incremental_diff_failed",
+                        error_type=type(exc).__name__,
+                    )
                     current_entries = await self.git_loader.list_files(
                         to_sha, repo_id=repository.repo_id
                     )
@@ -332,15 +356,20 @@ class IngestionPipeline:
                 timings["cleanup_ms"] = _elapsed_ms(cleanup_started)
 
             current_stage = JobStage.FINALIZING
+            commit_update_started = time.perf_counter()
+            await self.indexer.set_repo_commit_sha(repository.repo_id, to_sha)
+            timings["upsert_ms"] += _elapsed_ms(commit_update_started)
+
             await _emit_progress(progress_cb, JobStage.FINALIZING, 0, 1)
-            registry_started = time.perf_counter()
-            await self.registry.set_indexed(
-                repository.repo_id,
-                to_sha,
-                self.embedder.model_name,
-                CHUNKER_VERSION,
-            )
-            timings["registry_ms"] += _elapsed_ms(registry_started)
+            if advance_registry:
+                registry_started = time.perf_counter()
+                await self.registry.set_indexed(
+                    repository.repo_id,
+                    to_sha,
+                    self.embedder.model_name,
+                    CHUNKER_VERSION,
+                )
+                timings["registry_ms"] += _elapsed_ms(registry_started)
             timings["total_ms"] = _elapsed_ms(total_started)
             result = IndexResult(
                 repo_id=repository.repo_id,
@@ -353,6 +382,7 @@ class IngestionPipeline:
                 chunks_upserted=chunks_upserted,
                 chunks_deleted=chunks_deleted,
                 chunks_unchanged=chunks_unchanged,
+                full_reindex_reasons=tuple(full_reasons),
                 timings_ms=timings,
             )
             logger.info(

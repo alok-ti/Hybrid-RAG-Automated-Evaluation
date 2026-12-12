@@ -74,7 +74,8 @@ def test_cli_emits_exactly_one_json_result_and_passes_options(
     captured = capsys.readouterr()
 
     assert exit_code == 0
-    assert json.loads(captured.out) == make_result().to_dict()
+    expected_json = json.loads(json.dumps(make_result().to_dict()))
+    assert json.loads(captured.out) == expected_json
     assert captured.out.count("\n") == 1
     assert captured.err == "model progress\n"
     assert calls == [(settings, REPO_URL, True, local_path)]

@@ -45,6 +45,20 @@ def test_query_uses_unique_tokens_with_unit_values_and_shared_path() -> None:
     assert len(expected[0]) == 5
 
 
+def test_sparse_query_additional_symbols_use_the_same_identifier_tokenizer() -> None:
+    indices, values = sparse_vector_for_text(
+        "find user",
+        query=True,
+        additional_tokens=("getUserById",),
+    )
+    expected = to_sparse(tokenize_code("find user getUserById"), query=True)
+
+    assert indices == expected[0]
+    assert values == expected[1]
+    assert len(indices) == len(set(indices))
+    assert set(values) == {1.0}
+
+
 def test_sparse_index_is_unsigned_32_bit() -> None:
     assert 0 <= sparse_index("getuserbyid") < 2**32
 

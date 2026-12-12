@@ -22,6 +22,16 @@ x-app-environment: &app-environment
   JUDGE_MODEL: ${JUDGE_MODEL:-llama3.1:8b}
   API_KEYS: ${API_KEYS:-}
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+  RATE_LIMIT_QUERY_REQUESTS: ${RATE_LIMIT_QUERY_REQUESTS:-60}
+  RATE_LIMIT_INGEST_REQUESTS: ${RATE_LIMIT_INGEST_REQUESTS:-10}
+  RATE_LIMIT_EVAL_REQUESTS: ${RATE_LIMIT_EVAL_REQUESTS:-5}
+  MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-1048576}
+  MAX_QUERY_STRING_BYTES: ${MAX_QUERY_STRING_BYTES:-4096}
+  ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-arq:queue}
+  INGEST_JOB_TIMEOUT_SECONDS: ${INGEST_JOB_TIMEOUT_SECONDS:-3600}
+  INGEST_LOCK_TTL_SECONDS: ${INGEST_LOCK_TTL_SECONDS:-300}
+  INGEST_JOB_STUCK_SECONDS: ${INGEST_JOB_STUCK_SECONDS:-600}
   DATA_DIR: /data
   REPOS_DIR: /data/repos
   MODEL_CACHE_DIR: /data/models
@@ -109,6 +119,7 @@ services:
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
+      - ./data:/data
       - model_cache:/data/models
       - repos_data:/data/repos
     depends_on:
@@ -136,8 +147,9 @@ services:
     environment: *app-environment
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    command: ["python", "-m", "app.workers.idle"]
+    command: ["python", "-m", "arq", "app.workers.arq_worker.WorkerSettings"]
     volumes:
+      - ./data:/data
       - model_cache:/data/models
       - repos_data:/data/repos
     depends_on:
@@ -147,12 +159,41 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
+      backend:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
       interval: 30s
       timeout: 3s
       retries: 3
       start_period: 5s
+
+  frontend:
+    image: codebase-rag-frontend:0.1.0
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Codebase RAG Engine}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
+      BACKEND_API_KEY: ${BACKEND_API_KEY:-}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Codebase RAG Engine}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+      start_period: 20s
 
 volumes:
   postgres_data:

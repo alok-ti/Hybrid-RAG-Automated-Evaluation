@@ -76,6 +76,43 @@ def _qdrant_models() -> Any:
     return models
 
 
+async def delete_repo_points(client: AsyncQdrantClient, repo_id: str) -> int:
+    """Delete one repository's points from every application chunk collection.
+
+    Each deletion is tenant-filtered, including collections left behind by a
+    previous embedding model or vector dimension.
+    """
+    try:
+        normalized_repo_id = str(UUID(repo_id))
+    except (ValueError, TypeError) as exc:
+        raise IndexingError("Repository identity must be a UUID") from exc
+    try:
+        collections = await client.get_collections()
+        names = sorted(
+            {
+                item.name
+                for item in collections.collections
+                if isinstance(item.name, str) and item.name.startswith("code_chunks_")
+            }
+        )
+        models = _qdrant_models()
+        for collection_name in names:
+            await client.delete(
+                collection_name=collection_name,
+                points_selector=models.FilterSelector(filter=build_filter(normalized_repo_id)),
+                wait=True,
+            )
+        return len(names)
+    except Exception as exc:
+        logger.exception(
+            "qdrant_repository_cleanup_failed",
+            repo_id=normalized_repo_id,
+            stage="repo_cleanup",
+            error_type=type(exc).__name__,
+        )
+        raise IndexingError("Repository vectors could not be safely removed") from exc
+
+
 def collection_name_for_model(model_name: str, dimension: int) -> str:
     """Return a stable collection name for a model slug and vector dimension."""
     if dimension <= 0:
@@ -234,6 +271,33 @@ class QdrantIndexer:
             result.delete_ms = _elapsed_ms(delete_started)
             result.chunks_deleted = len(stale_ids)
         return result
+
+    async def set_repo_commit_sha(self, repo_id: str, commit_sha: str) -> None:
+        """Stamp every indexed point for one repository with its current revision."""
+        try:
+            normalized_repo_id = str(UUID(repo_id))
+        except (ValueError, TypeError) as exc:
+            raise IndexingError("Repository identity must be a UUID") from exc
+        if not isinstance(commit_sha, str) or not commit_sha:
+            raise IndexingError("Repository commit identity must not be empty")
+
+        await self.ensure_collection()
+        models = _qdrant_models()
+        try:
+            await self.client.set_payload(
+                collection_name=self.collection_name,
+                payload={"commit_sha": commit_sha},
+                points=models.FilterSelector(filter=build_filter(normalized_repo_id)),
+                wait=True,
+            )
+        except Exception as exc:
+            logger.exception(
+                "qdrant_repository_revision_update_failed",
+                repo_id=normalized_repo_id,
+                stage="commit_metadata_update",
+                error_type=type(exc).__name__,
+            )
+            raise IndexingError("Repository chunk revisions could not be updated") from exc
 
     async def delete_file(self, repo_id: str, path: str) -> int:
         """Delete all points for one repository-relative path."""
@@ -441,12 +505,24 @@ def _is_existing_index_error(exc: Exception) -> bool:
 
 
 def _same_point(existing: Any, chunk: Chunk) -> bool:
+    """Compare stable chunk metadata while treating commit SHA as a mutable repo pin."""
     if existing is None or not isinstance(existing.payload, dict):
         return False
     expected = chunk.to_payload()
-    if existing.payload != expected:
-        raise IndexingError("Deterministic point ID collision has conflicting chunk payload")
-    return True
+    if existing.payload == expected:
+        return True
+
+    identity_fields = ("repo_id", "path", "start_line", "end_line", "content_hash", "text")
+    if any(existing.payload.get(field) != expected[field] for field in identity_fields):
+        raise IndexingError("Deterministic point ID collision has conflicting chunk identity")
+
+    existing_without_revision = {
+        key: value for key, value in existing.payload.items() if key != "commit_sha"
+    }
+    expected_without_revision = {
+        key: value for key, value in expected.items() if key != "commit_sha"
+    }
+    return existing_without_revision == expected_without_revision
 
 
 def _elapsed_ms(started: float) -> float:

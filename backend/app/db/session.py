@@ -1,4 +1,4 @@
-"""Async SQLAlchemy engine and session factory."""
+"""Async SQLAlchemy engine plus request/worker session factories."""
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -16,5 +16,19 @@ def create_engine(settings: Settings) -> AsyncEngine:
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-    """Create a session factory bound to the engine."""
-    return async_sessionmaker(engine, expire_on_commit=False)
+    """Create an async session factory with explicit transaction ownership."""
+    return async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+
+
+def create_request_session_factory(
+    engine: AsyncEngine,
+) -> async_sessionmaker[AsyncSession]:
+    """Create the session factory shared by request-scoped dependencies."""
+    return create_session_factory(engine)
+
+
+def create_worker_session_factory(
+    engine: AsyncEngine,
+) -> async_sessionmaker[AsyncSession]:
+    """Create the session factory used by ARQ tasks and recovery jobs."""
+    return create_session_factory(engine)

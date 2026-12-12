@@ -1,0 +1,2 @@
+# Live benchmark reports can contain large per-question retrieval traces.
+*.json

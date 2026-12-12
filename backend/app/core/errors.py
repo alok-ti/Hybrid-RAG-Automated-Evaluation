@@ -63,6 +63,48 @@ class ConflictError(AppError):
     http_status = 409
 
 
+class QueueUnavailableError(AppError):
+    """A durable ingestion job could not be handed to the background queue."""
+
+    code = "queue_unavailable"
+    http_status = 503
+
+
+class RateLimitExceededError(AppError):
+    """A caller exceeded a fixed-window API-key or peer-IP quota."""
+
+    code = "rate_limited"
+    http_status = 429
+
+    def __init__(self, *, retry_after: int) -> None:
+        super().__init__("Request rate limit exceeded")
+        self.retry_after = max(1, retry_after)
+
+
+class RateLimitBackendUnavailableError(AppError):
+    """Redis could not make an authoritative rate-limit decision."""
+
+    code = "rate_limit_unavailable"
+    http_status = 503
+
+    def __init__(self) -> None:
+        super().__init__("Rate limiting is temporarily unavailable")
+
+
+class RequestTooLargeError(AppError):
+    """A request body exceeded the configured byte limit."""
+
+    code = "request_too_large"
+    http_status = 413
+
+
+class QueryStringTooLargeError(AppError):
+    """A URL query string exceeded the configured byte limit."""
+
+    code = "query_string_too_large"
+    http_status = 414
+
+
 class IngestionError(AppError):
     """Base class for typed ingestion and indexing failures."""
 
@@ -131,6 +173,63 @@ class RepoRegistryError(IngestionError):
     code = "repo_registry_failed"
 
 
+class RetrievalError(AppError):
+    """A retrieval backend or result failed validation."""
+
+    code = "retrieval_failed"
+
+
+class ContextBuildError(RetrievalError):
+    """Retrieved evidence could not be safely prepared for the answer prompt."""
+
+    code = "context_build_failed"
+
+
+class LLMClientError(AppError):
+    """An OpenAI-compatible model stream could not be opened or completed."""
+
+    code = "llm_error"
+    http_status = 502
+
+
+class PromptError(AppError):
+    """A versioned prompt file is missing or malformed."""
+
+    code = "prompt_error"
+
+
+class HybridSearchError(RetrievalError):
+    """A Qdrant dense-sparse fusion request failed."""
+
+    code = "hybrid_search_failed"
+
+
+class RerankerError(RetrievalError):
+    """A local or remote reranker failed to produce valid scores."""
+
+    code = "reranker_failed"
+
+
+class RerankerDisabledError(BadRequestError):
+    """Hybrid reranking was requested while reranking is disabled."""
+
+    code = "reranker_disabled"
+
+
+class QueryRewriteError(RetrievalError):
+    """An enabled upstream history condensor failed to produce a query."""
+
+    code = "query_rewrite_failed"
+    http_status = 502
+
+
+class CalibrationError(AppError):
+    """A present confidence-calibration artifact is unreadable or invalid."""
+
+    code = "calibration_invalid"
+    http_status = 500
+
+
 def _error_body(code: str, message: str) -> dict[str, dict[str, str]]:
     return {"error": {"code": code, "message": message, "request_id": get_request_id()}}
 
@@ -139,7 +238,14 @@ async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
     """Handle :class:`AppError` subclasses with their code and status."""
     assert isinstance(exc, AppError)
     logger.warning("app_error", code=exc.code, path=request.url.path)
-    return JSONResponse(status_code=exc.http_status, content=_error_body(exc.code, exc.message))
+    headers: dict[str, str] | None = None
+    if isinstance(exc, RateLimitExceededError):
+        headers = {"Retry-After": str(exc.retry_after)}
+    return JSONResponse(
+        status_code=exc.http_status,
+        content=_error_body(exc.code, exc.message),
+        headers=headers,
+    )
 
 
 async def validation_error_handler(request: Request, exc: Exception) -> JSONResponse:

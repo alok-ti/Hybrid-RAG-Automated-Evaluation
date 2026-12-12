@@ -1,4 +1,4 @@
-name: Backend CI
+name: Phase 9 CI
 
 on:
   push:
@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   backend:
+    name: Backend lint, types, and unit tests
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -26,14 +27,217 @@ jobs:
         run: uv sync --locked
         working-directory: backend
 
-      - name: Ruff
-        run: uv run --locked ruff check app tests migrations
+      - name: Ruff lint
+        run: uv run --locked ruff check app tests migrations ../scripts
+        working-directory: backend
+
+      - name: Ruff format check
+        run: uv run --locked ruff format --check app tests migrations ../scripts
         working-directory: backend
 
       - name: Mypy
-        run: uv run --locked mypy app
+        run: uv run --locked mypy app ../scripts
         working-directory: backend
 
       - name: Unit tests
-        run: uv run --locked pytest
+        run: uv run --locked pytest -ra
         working-directory: backend
+
+  integration:
+    name: Real Postgres, Redis Stack, and Qdrant integration
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16.6-bookworm
+        env:
+          POSTGRES_USER: codebase
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: codebase_rag
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U codebase -d codebase_rag"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis/redis-stack-server:7.4.0-v8
+        env:
+          REDIS_ARGS: "--appendonly yes --appendfsync everysec"
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping | grep -q PONG && redis-cli --raw MODULE LIST | grep -qi search"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      qdrant:
+        image: qdrant/qdrant:v1.12.1
+        ports:
+          - 6333:6333
+          - 6334:6334
+    env:
+      DATABASE_URL: postgresql+asyncpg://codebase:ci-only-password@localhost:5432/codebase_rag
+      REDIS_URL: redis://localhost:6379/0
+      QDRANT_URL: http://localhost:6333
+      QDRANT_TEST_URL: http://localhost:6333
+      PHASE6_INTEGRATION: "1"
+      RUN_MODEL_INTEGRATION: "0"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: 3.12.7
+
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.14
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+        working-directory: backend
+
+      - name: Wait for Qdrant
+        run: |
+          for attempt in {1..45}; do
+            if curl --fail --silent http://localhost:6333/healthz >/dev/null; then
+              echo "Qdrant is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Qdrant did not become ready" >&2
+          exit 1
+
+      - name: Real-container integration tests
+        run: uv run --locked pytest -ra tests/integration
+        working-directory: backend
+
+  frontend:
+    name: Frontend checks and production build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install locked frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: ESLint
+        run: npm run lint
+        working-directory: frontend
+
+      - name: TypeScript
+        run: npm run typecheck
+        working-directory: frontend
+
+      - name: Frontend unit tests
+        run: npm test
+        working-directory: frontend
+
+      - name: Production build
+        run: npm run build
+        working-directory: frontend
+
+      - name: Client-secret scan
+        run: npm run check:client-secrets
+        working-directory: frontend
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high
+        working-directory: frontend
+
+  eval-gate:
+    name: Evaluation dataset and provenance gate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Check out the pinned Flask fixture revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: pallets/flask
+          ref: 22d924701a6ae2e4cd01e9a15bbaf3946094af65
+          path: .ci/flask
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: 3.12.7
+
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.14
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+        working-directory: backend
+
+      - name: Validate pinned dataset and source spans
+        run: uv run --locked python ../scripts/eval_gate.py --repository ../.ci/flask
+        working-directory: backend
+
+  docker:
+    name: Docker image, Compose, and clean-clone smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Reclaim unused runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Configure Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+
+      - name: Validate Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          rm .env
+
+      - name: Build pinned Qdrant health image
+        run: docker build --pull -f infra/qdrant/Dockerfile -t codebase-rag-qdrant-health:0.1.0 .
+
+      - name: Build backend image
+        run: docker build --pull -f backend/Dockerfile -t codebase-rag-backend:0.1.0 .
+
+      - name: Build frontend image
+        run: >-
+          docker build --pull
+          --build-arg "NEXT_PUBLIC_APP_NAME=Codebase RAG Engine"
+          -f frontend/Dockerfile
+          -t codebase-rag-frontend:0.1.0
+          frontend
+
+      - name: Reclaim Docker build cache before Compose smoke
+        run: |
+          docker system df
+          docker buildx prune --all --force
+          docker system df
+          df -h /
+
+      - name: Set up Node.js for smoke assertions
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+
+      - name: Clean-clone Compose smoke
+        env:
+          CLEAN_CLONE_SMOKE_WAIT_SECONDS: "900"
+          CLEAN_CLONE_SMOKE_SKIP_BUILD: "1"
+        run: ./scripts/clean_clone_smoke.sh
