@@ -25,7 +25,22 @@ if [[ "${CLEAN_CLONE_SMOKE_SKIP_BUILD:-0}" != "1" ]]; then
   compose_args+=(--build)
 fi
 compose_args+=(--wait --wait-timeout "${CLEAN_CLONE_SMOKE_WAIT_SECONDS:-900}")
-RERANKER_ENABLED=false docker compose "${compose_args[@]}"
+if RERANKER_ENABLED=false docker compose "${compose_args[@]}"; then
+  :
+else
+  compose_status=$?
+  echo "Compose startup failed; collecting Qdrant diagnostics before exiting." >&2
+  docker compose ps --all >&2 || true
+  docker compose logs --no-color --tail=150 qdrant >&2 || true
+
+  qdrant_container="$(docker compose ps --all --quiet qdrant | head -n 1)"
+  if [[ -n "$qdrant_container" ]]; then
+    docker inspect --format='Qdrant state={{json .State}}' "$qdrant_container" >&2 || true
+    docker exec "$qdrant_container" /usr/local/bin/busybox wget \
+      -S -T 5 -O /dev/null http://127.0.0.1:6333/healthz >&2 || true
+  fi
+  exit "$compose_status"
+fi
 
 frontend_port="$(sed -n 's/^FRONTEND_PORT=//p' .env | head -n 1)"
 FRONTEND_PORT="${frontend_port:-3000}" node frontend/scripts/compose-smoke.mjs

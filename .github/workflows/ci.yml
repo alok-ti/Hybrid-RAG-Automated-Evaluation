@@ -145,12 +145,12 @@ jobs:
         run: npm test
         working-directory: frontend
 
-      - name: Client-secret scan
-        run: npm run check:client-secrets
-        working-directory: frontend
-
       - name: Production build
         run: npm run build
+        working-directory: frontend
+
+      - name: Client-secret scan
+        run: npm run check:client-secrets
         working-directory: frontend
 
       - name: Dependency audit
