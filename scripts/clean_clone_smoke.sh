@@ -20,11 +20,12 @@ fi
 
 # Skip the optional local cross-encoder for this smoke boot; the normal embedding
 # model is still loaded and cached in the Compose model volume.
-RERANKER_ENABLED=false docker compose up \
-  --detach \
-  --build \
-  --wait \
-  --wait-timeout "${CLEAN_CLONE_SMOKE_WAIT_SECONDS:-900}"
+compose_args=(up --detach)
+if [[ "${CLEAN_CLONE_SMOKE_SKIP_BUILD:-0}" != "1" ]]; then
+  compose_args+=(--build)
+fi
+compose_args+=(--wait --wait-timeout "${CLEAN_CLONE_SMOKE_WAIT_SECONDS:-900}")
+RERANKER_ENABLED=false docker compose "${compose_args[@]}"
 
 frontend_port="$(sed -n 's/^FRONTEND_PORT=//p' .env | head -n 1)"
 FRONTEND_PORT="${frontend_port:-3000}" node frontend/scripts/compose-smoke.mjs
