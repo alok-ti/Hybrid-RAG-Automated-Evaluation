@@ -185,7 +185,8 @@ jobs:
         working-directory: backend
 
       - name: Validate pinned dataset and source spans
-        run: uv run --locked python scripts/eval_gate.py --repository .ci/flask
+        run: uv run --locked python ../scripts/eval_gate.py --repository ../.ci/flask
+        working-directory: backend
 
   docker:
     name: Docker image, Compose, and clean-clone smoke
