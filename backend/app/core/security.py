@@ -1,8 +1,9 @@
 """API key authentication dependency.
 
 When ``API_KEYS`` is empty, authentication is disabled and every request is
-allowed. When it is set, requests must present a matching ``X-API-Key``
-header. Keys are compared in constant time.
+allowed; settings permit that only for ``APP_ENV=development``. When it is set,
+requests must present a matching ``X-API-Key`` header. Keys are compared in
+constant time.
 """
 
 import hmac

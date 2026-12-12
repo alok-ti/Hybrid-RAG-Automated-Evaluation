@@ -169,6 +169,8 @@ class Settings(BaseSettings):
         cohere_key = self.COHERE_API_KEY.get_secret_value().strip() if self.COHERE_API_KEY else ""
         if self.RERANKER_ENABLED and self.RERANKER_PROVIDER == "cohere" and not cohere_key:
             raise ValueError("COHERE_API_KEY is required when the Cohere reranker is enabled")
+        if self.APP_ENV.strip().casefold() != "development" and not self.api_key_set:
+            raise ValueError("API_KEYS must contain at least one key unless APP_ENV is development")
         if self.FINAL_K > self.RETRIEVE_K:
             raise ValueError("FINAL_K must not exceed RETRIEVE_K")
         if not self.ARQ_QUEUE_NAME.startswith("arq:") or len(self.ARQ_QUEUE_NAME) > 128:

@@ -28,7 +28,7 @@ If a deployment cannot reserve memory for the local CrossEncoder, `RERANKER_ENAB
 
 Forwarded address headers are intentionally ignored. With a reverse proxy, the peer identity is the proxy address; users sharing one frontend proxy and one backend API key share the corresponding quotas. The application has no trusted-proxy allowlist or chain parser. If end-user IP limits are required, configure and document a trusted reverse-proxy boundary before adding forwarded-IP support; do not accept arbitrary client headers.
 
-CORS origins are explicit HTTP(S) origins with no path and no wildcard. The backend allows only GET, POST, and DELETE, and only the configured content/API/request-ID headers. The frontend proxy sends browser calls to same-origin relative URLs and adds the server-only backend API key. Production Next responses use security headers; TLS termination and HSTS scope must be validated against the actual deployment hostname.
+CORS origins are explicit HTTP(S) origins with no path and no wildcard. The backend allows only GET, POST, and DELETE, and only the configured content/API/request-ID headers. The frontend proxy sends browser calls to same-origin relative URLs and adds the server-only backend API key. That shared key authenticates the proxy to the backend, not individual browser users: protect the frontend and `/api/proxy/*` with an external authentication/authorization layer before exposing the deployment to untrusted users. Production Next responses use security headers; TLS termination and HSTS scope must be validated against the actual deployment hostname. Set `APP_ENV` to a non-development value and configure at least one `API_KEYS` entry; the backend refuses to start outside development with an empty key list.
 
 ## Observability
 

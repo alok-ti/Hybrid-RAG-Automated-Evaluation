@@ -14,8 +14,8 @@ BASE_SETTINGS = {
 
 
 @pytest.mark.asyncio
-async def test_empty_api_key_list_disables_authentication() -> None:
-    settings = Settings(_env_file=None, **BASE_SETTINGS)
+async def test_empty_api_key_list_disables_authentication_in_development() -> None:
+    settings = Settings(_env_file=None, **BASE_SETTINGS, APP_ENV="development")
 
     await require_api_key(settings=settings, x_api_key=None)
 

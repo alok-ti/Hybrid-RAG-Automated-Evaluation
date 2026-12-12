@@ -79,6 +79,25 @@ def test_comma_separated_values_are_normalized() -> None:
     assert settings.cors_origin_list == ["https://one.example", "https://two.example"]
 
 
+def test_empty_api_keys_are_allowed_only_in_development() -> None:
+    development = Settings(_env_file=None, **BASE_SETTINGS, APP_ENV=" Development ", API_KEYS=" , ")
+    assert development.api_key_set == set()
+
+    with pytest.raises(
+        ValidationError,
+        match="API_KEYS must contain at least one key unless APP_ENV is development",
+    ):
+        Settings(_env_file=None, **BASE_SETTINGS, APP_ENV=" Production ", API_KEYS=" , ")
+
+    production = Settings(
+        _env_file=None,
+        **BASE_SETTINGS,
+        APP_ENV="production",
+        API_KEYS=" first-service-key ",
+    )
+    assert production.api_key_set == {"first-service-key"}
+
+
 def test_ingestion_settings_have_safe_defaults() -> None:
     settings = Settings(_env_file=None, **BASE_SETTINGS)
 
