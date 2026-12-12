@@ -356,6 +356,10 @@ class IngestionPipeline:
                 timings["cleanup_ms"] = _elapsed_ms(cleanup_started)
 
             current_stage = JobStage.FINALIZING
+            commit_update_started = time.perf_counter()
+            await self.indexer.set_repo_commit_sha(repository.repo_id, to_sha)
+            timings["upsert_ms"] += _elapsed_ms(commit_update_started)
+
             await _emit_progress(progress_cb, JobStage.FINALIZING, 0, 1)
             if advance_registry:
                 registry_started = time.perf_counter()

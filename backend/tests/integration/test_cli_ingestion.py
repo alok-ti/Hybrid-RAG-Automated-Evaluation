@@ -234,6 +234,7 @@ def test_cli_repeat_incremental_change_and_qdrant_source_line_proof(tmp_path: Pa
             payload = getattr(record, "payload", None)
             assert isinstance(payload, dict)
             assert payload["repo_id"] == repository_id
+            assert payload["commit_sha"] == third["to_sha"]
             relative_path = str(payload["path"])
             source_text = (source / relative_path).read_text(encoding="utf-8")
             expected_text = "\n".join(

@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
-from app.core.errors import CollectionConfigurationError
+from app.core.errors import CollectionConfigurationError, IndexingError
 from app.ingestion.chunker.ast_chunker import AstChunker
 from app.ingestion.chunker.models import Chunk, TokenCounter
 from app.ingestion.indexer import QdrantIndexer, collection_name_for_model
@@ -46,6 +46,11 @@ class FakePointIdsList:
 class FakeFilter:
     must: list[Any]
     must_not: list[Any] | None = None
+
+
+@dataclass(frozen=True)
+class FakeFilterSelector:
+    filter: FakeFilter
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,7 @@ class FakeModels:
     FieldCondition = FakeFieldCondition
     HasIdCondition = FakeHasIdCondition
     Filter = FakeFilter
+    FilterSelector = FakeFilterSelector
     VectorParams = FakeVectorParams
     Distance = FakeDistance
     SparseIndexParams = FakeSparseIndexParams
@@ -223,6 +229,25 @@ class FakeQdrantClient:
         for point in points:
             self.points[point.id] = FakeRecord(point.id, point.payload)
 
+    async def set_payload(
+        self,
+        *,
+        collection_name: str,
+        payload: dict[str, object],
+        points: FakeFilterSelector | FakePointIdsList,
+        wait: bool,
+    ) -> None:
+        assert collection_name == collection_name_for_model("BAAI/bge-small-en-v1.5", 3)
+        assert wait is True
+        self.operations.append("set_payload")
+        for record in self.points.values():
+            if isinstance(points, FakeFilterSelector):
+                matches = _matches(record, points.filter)
+            else:
+                matches = record.id in points.points
+            if matches:
+                record.payload = {**(record.payload or {}), **payload}
+
     async def count(self, *, collection_name: str, count_filter: FakeFilter, exact: bool) -> object:
         assert collection_name == collection_name_for_model("BAAI/bge-small-en-v1.5", 3)
         assert exact is True
@@ -259,10 +284,16 @@ def _matches(record: FakeRecord, qdrant_filter: FakeFilter) -> bool:
     return True
 
 
-def make_chunks(repo_id: str, source: str, *, path: str = "src/shared.py") -> list[Chunk]:
+def make_chunks(
+    repo_id: str,
+    source: str,
+    *,
+    path: str = "src/shared.py",
+    commit_sha: str = COMMIT_SHA,
+) -> list[Chunk]:
     token_counter = TokenCounter(encode=lambda value: list(value), max_sequence_length=512)
     return AstChunker(token_counter).chunk(
-        source, repo_id=repo_id, path=path, commit_sha=COMMIT_SHA
+        source, repo_id=repo_id, path=path, commit_sha=commit_sha
     )
 
 
@@ -363,6 +394,68 @@ async def test_file_upsert_is_idempotent_and_changed_file_replaces_only_its_chun
     assert untouched_ids <= set(client.points)
     assert updated_ids == {updated[0].point_id}
     assert original[0].point_id not in client.points
+
+
+@pytest.mark.asyncio
+async def test_same_content_point_updates_commit_metadata_without_collision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepare_qdrant_imports(monkeypatch)
+    client = FakeQdrantClient()
+    embedder = FakeEmbedder()
+    indexer = QdrantIndexer(client, embedder)
+    source = "def get_value():\n    return 'stable'\n"
+    previous = make_chunks(REPO_A, source, commit_sha=COMMIT_SHA)
+    current_sha = "d" * 40
+    current = make_chunks(REPO_A, source, commit_sha=current_sha)
+
+    assert [chunk.point_id for chunk in previous] == [chunk.point_id for chunk in current]
+    await indexer.index_file(REPO_A, "src/shared.py", previous)
+    updated = await indexer.index_file(REPO_A, "src/shared.py", current)
+    await indexer.set_repo_commit_sha(REPO_A, current_sha)
+
+    assert updated.chunks_upserted == 0
+    assert updated.chunks_deleted == 0
+    assert updated.chunks_unchanged == len(current)
+    assert len(embedder.calls) == 1
+    assert client.points[current[0].point_id].payload == current[0].to_payload()
+
+
+@pytest.mark.asyncio
+async def test_deterministic_point_id_still_rejects_conflicting_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepare_qdrant_imports(monkeypatch)
+    client = FakeQdrantClient()
+    indexer = QdrantIndexer(client, FakeEmbedder())
+    chunk = make_chunks(REPO_A, "def get_value():\n    return 'stable'\n")[0]
+    conflicting_payload = cast(dict[str, object], chunk.to_payload())
+    conflicting_payload["text"] = "different source for the same point ID"
+    client.points[chunk.point_id] = FakeRecord(chunk.point_id, conflicting_payload)
+
+    with pytest.raises(IndexingError, match="conflicting chunk identity"):
+        await indexer.index_file(REPO_A, "src/shared.py", [chunk])
+
+
+@pytest.mark.asyncio
+async def test_set_repo_commit_sha_updates_only_the_requested_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepare_qdrant_imports(monkeypatch)
+    client = FakeQdrantClient()
+    indexer = QdrantIndexer(client, FakeEmbedder())
+    chunks_a = make_chunks(REPO_A, "def a():\n    return 'A'\n")
+    chunks_b = make_chunks(REPO_B, "def b():\n    return 'B'\n")
+
+    await indexer.index_file(REPO_A, "src/shared.py", chunks_a)
+    await indexer.index_file(REPO_B, "src/shared.py", chunks_b)
+    await indexer.set_repo_commit_sha(REPO_A, "d" * 40)
+
+    payload_a = client.points[chunks_a[0].point_id].payload
+    payload_b = client.points[chunks_b[0].point_id].payload
+    assert payload_a is not None and payload_a["commit_sha"] == "d" * 40
+    assert payload_b is not None and payload_b["commit_sha"] == COMMIT_SHA
+    assert client.operations[-1] == "set_payload"
 
 
 @pytest.mark.asyncio

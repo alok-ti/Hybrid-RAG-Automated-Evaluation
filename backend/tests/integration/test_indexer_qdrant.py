@@ -76,10 +76,29 @@ async def test_real_qdrant_file_updates_are_idempotent_and_repo_scoped() -> None
         changed_source = source_a.replace("user.is_active", "user.is_verified")
         changed_chunks = chunks_for(repo_a, "src/auth.py", changed_source, sha_two)
         changed = await indexer.index_file(repo_a, "src/auth.py", changed_chunks)
-        assert changed.chunks_upserted == len(changed_chunks)
-        assert changed.chunks_deleted == len(initial_chunks)
+        expected_changed_ids = {chunk.point_id for chunk in changed_chunks} - {
+            chunk.point_id for chunk in initial_chunks
+        }
+        assert changed.chunks_upserted == len(expected_changed_ids)
+        assert changed.chunks_unchanged == len(changed_chunks) - len(expected_changed_ids)
+        expected_stale_ids = {chunk.point_id for chunk in initial_chunks} - {
+            chunk.point_id for chunk in changed_chunks
+        }
+        assert changed.chunks_deleted == len(expected_stale_ids)
+        await indexer.set_repo_commit_sha(repo_a, sha_two)
         untouched_ids = {chunk.point_id for chunk in untouched_chunks}
         auth_ids = {chunk.point_id for chunk in changed_chunks}
+        untouched_points, _ = await client.scroll(
+            collection_name=indexer.collection_name,
+            scroll_filter=build_filter(repo_a, path="src/user.py"),
+            limit=10,
+            with_payload=True,
+            with_vectors=False,
+        )
+        assert untouched_points
+        assert all(
+            point.payload and point.payload["commit_sha"] == sha_two for point in untouched_points
+        )
 
         removed_count = await indexer.delete_file(repo_a, "src/user.py")
         assert removed_count == len(untouched_chunks)
@@ -128,6 +147,7 @@ async def test_real_qdrant_file_updates_are_idempotent_and_repo_scoped() -> None
                 source.splitlines()[int(payload["start_line"]) - 1 : int(payload["end_line"])]
             )
             assert payload["text"] == expected_text
+            assert payload["commit_sha"] == sha_two
             assert len(payload) == 13
     finally:
         if await client.collection_exists(indexer.collection_name):

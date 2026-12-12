@@ -151,7 +151,7 @@
 - C11: the CLI uses `FileRepoRegistry`; writes use a temporary file, flush/fsync, atomic replace, and directory fsync.
 - Local repository ingestion is disabled by default. It is only enabled for controlled fixture tests by `ALLOW_LOCAL=1`.
 - Embedding inputs are exactly `header + newline + text`; the configured BGE query instruction is applied only to query embeddings. Over-limit inputs are rejected or chunked, never truncated.
-- Incremental writes upsert new/changed points before deleting stale point IDs. The saved SHA advances only after all file indexing and cleanup work succeeds.
+- Incremental writes upsert new/changed points before deleting stale point IDs. After file indexing and cleanup, the indexer stamps the current SHA onto all remaining points with a repo-filtered payload update; unchanged chunks remain commit-pinned without re-embedding, and same-SHA reruns repair stale metadata. The saved SHA advances only after that payload update succeeds.
 
 ## Phase 2 contracts and decisions
 

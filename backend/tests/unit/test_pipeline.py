@@ -77,8 +77,10 @@ class FakeQdrantIndexer:
         self.embedder = embedder
         self.indexed: list[tuple[str, list[Chunk]]] = []
         self.deleted_paths: list[str] = []
+        self.commit_shas: list[tuple[str, str]] = []
         self.ensure_calls = 0
         self.fail_index = False
+        self.fail_commit_update = False
         self.stale_deleted = 0
 
     async def ensure_collection(self) -> None:
@@ -89,6 +91,11 @@ class FakeQdrantIndexer:
             raise IndexingError("simulated index failure")
         self.indexed.append((path, list(chunks)))
         return FileIndexResult(chunks_upserted=len(chunks), chunks_deleted=0, chunks_unchanged=0)
+
+    async def set_repo_commit_sha(self, repo_id: str, commit_sha: str) -> None:
+        if self.fail_commit_update:
+            raise IndexingError("simulated commit metadata update failure")
+        self.commit_shas.append((repo_id, commit_sha))
 
     async def delete_file(self, repo_id: str, path: str) -> int:
         self.deleted_paths.append(path)
@@ -169,6 +176,7 @@ async def test_full_index_reports_skip_reasons_and_commits_registry_after_succes
         "symlink": 1,
     }
     assert [path for path, _ in indexer.indexed] == ["src/auth_service.py"]
+    assert indexer.commit_shas == [(REPO_ID, SHA_ONE)]
     assert {"secrets/cloud.py", ".env", "src/escape.py"} <= set(indexer.deleted_paths)
     record = await registry.get(REPO_ID)
     assert record is not None
@@ -209,6 +217,7 @@ async def test_same_sha_rerun_is_idempotent_without_reprocessing_files(tmp_path:
     assert result.files_indexed == 0
     assert result.chunks_upserted == 0
     assert indexer.indexed == []
+    assert indexer.commit_shas == [(REPO_ID, SHA_ONE), (REPO_ID, SHA_ONE)]
     record = await registry.get(REPO_ID)
     assert record is not None and record.last_indexed_sha == SHA_ONE
 
@@ -238,6 +247,7 @@ async def test_incremental_run_indexes_only_changed_paths_and_deletes_removed_pa
     assert result.files_indexed == 1
     assert [path for path, _ in indexer.indexed] == ["src/changed.py"]
     assert "src/deleted.py" in indexer.deleted_paths
+    assert indexer.commit_shas[-1] == (REPO_ID, SHA_TWO)
     record = await registry.get(REPO_ID)
     assert record is not None and record.last_indexed_sha == SHA_TWO
 
@@ -296,6 +306,25 @@ async def test_failed_index_does_not_advance_registry_sha(tmp_path: Path) -> Non
     indexer.fail_index = True
 
     with pytest.raises(IndexingError):
+        await pipeline.index_repo(REPO_URL)
+
+    record = await registry.get(REPO_ID)
+    assert record is not None and record.last_indexed_sha == SHA_ONE
+
+
+@pytest.mark.asyncio
+async def test_failed_commit_metadata_update_does_not_advance_registry_sha(
+    tmp_path: Path,
+) -> None:
+    source_root = tmp_path / "checkout"
+    first = make_entry(source_root, "src/one.py", b"VALUE = 'one'\n")
+    pipeline, registry, git_loader, indexer = make_pipeline(tmp_path, [first])
+    await pipeline.index_repo(REPO_URL)
+    git_loader.sha = SHA_TWO
+    git_loader.changes = ChangedFiles()
+    indexer.fail_commit_update = True
+
+    with pytest.raises(IndexingError, match="commit metadata update failure"):
         await pipeline.index_repo(REPO_URL)
 
     record = await registry.get(REPO_ID)
