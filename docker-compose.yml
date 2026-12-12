@@ -1,0 +1,203 @@
+name: codebase-rag-engine
+
+x-app-environment: &app-environment
+  APP_ENV: ${APP_ENV:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+  REDIS_URL: redis://redis:6379/0
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+  EMBEDDING_QUERY_PREFIX: "${EMBEDDING_QUERY_PREFIX:-Represent this sentence for searching relevant passages: }"
+  EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
+  EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+  RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-v2-m3}
+  RERANKER_ENABLED: ${RERANKER_ENABLED:-true}
+  LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-llama3.1:8b}
+  JUDGE_BASE_URL: ${JUDGE_BASE_URL:-http://host.docker.internal:11434/v1}
+  JUDGE_API_KEY: ${JUDGE_API_KEY:-}
+  JUDGE_MODEL: ${JUDGE_MODEL:-llama3.1:8b}
+  API_KEYS: ${API_KEYS:-}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+  RATE_LIMIT_QUERY_REQUESTS: ${RATE_LIMIT_QUERY_REQUESTS:-60}
+  RATE_LIMIT_INGEST_REQUESTS: ${RATE_LIMIT_INGEST_REQUESTS:-10}
+  RATE_LIMIT_EVAL_REQUESTS: ${RATE_LIMIT_EVAL_REQUESTS:-5}
+  MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-1048576}
+  MAX_QUERY_STRING_BYTES: ${MAX_QUERY_STRING_BYTES:-4096}
+  ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-arq:queue}
+  INGEST_JOB_TIMEOUT_SECONDS: ${INGEST_JOB_TIMEOUT_SECONDS:-3600}
+  INGEST_LOCK_TTL_SECONDS: ${INGEST_LOCK_TTL_SECONDS:-300}
+  INGEST_JOB_STUCK_SECONDS: ${INGEST_JOB_STUCK_SECONDS:-600}
+  DATA_DIR: /data
+  REPOS_DIR: /data/repos
+  MODEL_CACHE_DIR: /data/models
+  MAX_REPO_MB: ${MAX_REPO_MB:-500}
+  MAX_FILES: ${MAX_FILES:-20000}
+  MAX_FILE_BYTES: ${MAX_FILE_BYTES:-2000000}
+  GIT_TIMEOUT_SECONDS: ${GIT_TIMEOUT_SECONDS:-180}
+  ALLOW_LOCAL: ${ALLOW_LOCAL:-false}
+
+services:
+  postgres:
+    image: postgres:16.6-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    image: redis/redis-stack-server:7.4.0-v8
+    restart: unless-stopped
+    environment:
+      REDIS_ARGS: "--appendonly yes --appendfsync everysec"
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG && redis-cli --raw MODULE LIST | grep -qi search"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  qdrant:
+    image: codebase-rag-qdrant-health:0.1.0
+    build:
+      context: ./infra/qdrant
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ -n "$$QDRANT_API_KEY" ]; then
+          export QDRANT__SERVICE__API_KEY="$$QDRANT_API_KEY"
+        fi
+        exec ./entrypoint.sh
+    ports:
+      - "${QDRANT_HTTP_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:6333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+  backend:
+    image: codebase-rag-backend:0.1.0
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment: *app-environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+      - model_cache:/data/models
+      - repos_data:/data/repos
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; response = urlopen('http://127.0.0.1:8000/health', timeout=2); assert response.status == 200; response.close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  worker:
+    image: codebase-rag-backend:0.1.0
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment: *app-environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "-m", "arq", "app.workers.arq_worker.WorkerSettings"]
+    volumes:
+      - ./data:/data
+      - model_cache:/data/models
+      - repos_data:/data/repos
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  frontend:
+    image: codebase-rag-frontend:0.1.0
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Codebase RAG Engine}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
+      BACKEND_API_KEY: ${BACKEND_API_KEY:-}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Codebase RAG Engine}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  model_cache:
+  repos_data:

@@ -1,0 +1,14 @@
+[
+  {
+    "kind": "paraphrase",
+    "query": "Where does the client read its authentication token?",
+    "cached_query": "Where is the authentication token obtained by the client?",
+    "should_match": true
+  },
+  {
+    "kind": "negation_near_miss",
+    "query": "How does the auth module accept expired tokens?",
+    "cached_query": "How does the auth module not accept expired tokens?",
+    "should_match": false
+  }
+]
