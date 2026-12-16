@@ -2,7 +2,7 @@
 
 ## Phase status
 
-### Phase 0 — Foundation (implemented; container verification pending)
+### Phase 0 — Foundation (implemented; CI container and integration checks pass; local edge cases pending)
 
 - [x] Created the Phase 0 repository and package skeleton.
 - [x] Added pinned PostgreSQL 16, Redis Stack Server, Qdrant, backend, and idle-worker Compose services with named volumes and healthchecks.
@@ -11,7 +11,8 @@
 - [x] Added the C10 error schema, request-ID middleware, structlog JSON logging, and lifespan-managed async clients.
 - [x] Added an Alembic async environment and empty baseline revision.
 - [x] Added unit tests, Makefile, CI workflow, `.env.example`, README, and architecture notes.
-- [ ] Verify image builds, live dependency health, migrations, and Qdrant-down behavior in a Docker-enabled environment.
+- [x] GitHub Actions run [48986286284](https://github.com/alok-ti/Hybrid-RAG-Automated-Evaluation/actions/runs/48986286284) passed pinned image builds, Compose clean-clone smoke, and the real Postgres/Redis Stack/Qdrant integration job.
+- [ ] Exercise the explicit dependency-down readiness behavior and a user-configured local deployment/migration flow; CI success does not prove those local scenarios.
 
 ### Phase 1 — CLI GitHub repository ingestion (implemented; live model/Qdrant acceptance pending)
 
@@ -76,7 +77,7 @@
 - [ ] Run a complete live Phase 3 A/B report and calibrate `evals/calibration.json`; no saved benchmark report or calibration artifact is present in this checkout.
 - [ ] Run the cache latency harness against a configured API/Redis Stack deployment and retain its measured JSON output. No live cache timing or Redis integration result is claimed.
 
-### Phase 6 — persistence, background jobs, and repository management API (implemented; real-service acceptance pending)
+### Phase 6 — persistence, background jobs, and repository management API (implemented; CI integration passes; authenticated live API flow pending)
 
 - [x] Add typed SQLAlchemy models and a reviewed Alembic migration for repos, ingestion jobs, query logs, evaluation runs, and evaluation results. IDs are UUIDs, timestamps are timezone-aware, status/outcome checks are explicit, foreign keys cascade, and lookup/active-job indexes are declared.
 - [x] Add typed transaction-neutral database query functions and distinct request/worker async session-factory functions.
@@ -89,7 +90,8 @@
 - [x] Use `lock:ingest:{repo_id}` with Redis `SET NX`, owner-token TTL, compare-and-renew/release Lua, and lock-consistent enqueue/delete conflict handling.
 - [x] Integrate SHA diffing, delete-old/add-new rename behavior, full reindex on model/chunker change, stale-path cleanup, and full-reindex fallback with a recorded diff-failure reason.
 - [x] Add fake-based unit coverage for model metadata, auth, progress/lock behavior, terminal logging, incremental updates/deletes/renames, and hostile Qdrant paths. Add a Compose-backed real Postgres/Redis/Qdrant integration test for migration, concurrent enqueue, rollback atomicity, query logging/feedback, eval persistence, tenant cleanup, and cascades.
-- [ ] Run `make migrate` against live Postgres, full `make test` with the Compose integration services, and the requested authenticated curl ingest/query/change/sync/cache flow. These checks are not claimed as passing in this sandbox.
+- [x] The latest GitHub Actions run passed the real Postgres/Redis Stack/Qdrant integration job, which exercises the service-backed integration suite.
+- [ ] Run the full authenticated ingest/query/change/sync/cache flow against a user-configured local deployment; this is not covered by the CI integration job and is not claimed as passed.
 
 ### Phase 7 — commit-pinned evaluation, RAGAS judging, and durable run worker (implemented; live service acceptance pending)
 
@@ -102,10 +104,11 @@
 - [x] Add ARQ `run_evaluation`, uncached production answer/retrieval, RAGAS scoring, transactionally persisted question result/progress, safe terminal failures, and stuck-run recovery. Summaries expose manual-review counts; unreviewed gold labels are never treated as verified.
 - [x] Add evaluation API/worker, RAGAS, dataset, exact-SHA Git, and ingestion pipeline unit coverage; expand the evaluation source manifest to include Phase 7 code and the pinned dependency graph.
 - [ ] Run the pinned full ingestion, live Qdrant dense/hybrid/reranked benchmark, and real judge/generation evaluation with model weights and configured services. Do not create synthetic result/calibration artifacts.
-- [ ] Apply migration `0003_phase7_evaluation_runs` to live Postgres and run the authenticated enqueue/poll/worker acceptance flow using Compose Postgres/Redis/Qdrant.
+- [x] The latest CI real-service integration job passed `alembic upgrade head` against Postgres, including migration `0003_phase7_evaluation_runs`.
+- [ ] Run the authenticated enqueue/poll/worker acceptance flow with live Qdrant, answer-generation model, and RAGAS judge; CI does not make those external/model calls.
 - [ ] Manually review the 50 dataset items before claiming verified ground truth. Current validator output is `reviewed_count=0`, `unreviewed_count=50`; no `reviewed` flags have been changed.
 
-### Phase 8 — frontend integration (implemented; full Compose acceptance pending)
+### Phase 8 — frontend integration (implemented; CI build and clean-clone smoke pass; local deployment pending)
 
 - [x] Add a pinned Next.js App Router/React TypeScript frontend with repository ingest/sync/delete and job progress, grounded streaming chat, safe Markdown, citation context drawer, feedback, telemetry, and evaluation launch/history/detail views.
 - [x] Keep backend URL/API key server-side behind a same-origin Node route handler; forward streamed responses and required headers without buffering, and add unit coverage for path/query/body/header forwarding, SSE pass-through, and sanitized upstream failures.
@@ -113,9 +116,10 @@
 - [x] Add standalone multi-stage non-root frontend image, Compose production and source-mounted development services, frontend secret-marker scan, and HTTP smoke scripts.
 - [x] Frontend checks pass: lint, typecheck, 30 tests, production build, client-bundle server-secret scan, and npm audit (0 vulnerabilities). Vitest is pinned to 5.1.2 to resolve the reported advisory set.
 - [x] Targeted backend evaluation API suite passes: 8 tests; Ruff check and format pass for the touched route/schema/repository/test files.
-- [ ] Run the full backend suite and the Compose build/start/proxy smoke flow in an environment with Python 3.12, Docker Compose, and a configured `.env`; these were not available in this sandbox.
+- [x] The latest GitHub Actions run passed frontend lint/typecheck/tests/build/client-secret scan/audit and the clean-clone Compose proxy smoke.
+- [ ] Run the full app flow against a user-configured local `.env`; CI does not exercise live LLM-backed chat or user-specific deployment settings.
 
-### Phase 9 — hardening, CI, and documentation (in progress)
+### Phase 9 — hardening, CI, and documentation (CI green; live model/service acceptance remains)
 
 - [x] Add Redis Lua fixed-window limits for `POST /query`, `POST /repos/ingest`, `POST /repos/{repo_id}/sync`, and `POST /evals`; maintain separate action quotas across hashed API-key and socket-peer identities with `rl:` keys, C10/Retry-After 429s, and fail-closed Redis errors.
 - [x] Add pre-parse body/query-string byte caps, per-query/history bounds, explicit strict CORS settings, frontend CSP/security headers, and regression tests for request limits, forwarded-IP distrust, CORS, and route coverage.
@@ -126,7 +130,8 @@
 - [x] Add malformed saved-report gate tests and async HTTPX SSE parser coverage; keep the query load-test output bounded to timings/status/terminal metadata.
 - [x] Document rate-limit/proxy semantics, memory planning without unmeasured RAM claims, route compatibility, report provenance, and no-score/no-human-review limitations.
 - [x] Run the full offline backend Ruff/mypy/pytest suite, frontend checks/build/audit, and the evaluation dataset gate against the exact pinned Flask checkout; exact outputs and environment limits are recorded below.
-- [ ] Run the actual load harness, real-container integration, Docker image/Compose build, clean-clone E2E smoke, and saved-report renderer against live services/artifacts. Docker is not installed here; no live benchmark report exists, so those acceptance checks remain pending.
+- [x] Latest GitHub Actions run [48986286284](https://github.com/alok-ti/Hybrid-RAG-Automated-Evaluation/actions/runs/48986286284) passed backend checks, frontend checks/build/audit, the evaluation gate, real-container integration, Docker image builds, and clean-clone Compose smoke.
+- [ ] Run the actual query-load harness and saved-report renderer against a real saved benchmark artifact; no live benchmark report or cache/LLM performance measurements exist. Docker and `uv` are unavailable in this local workspace, so local container/model acceptance was not run here.
 
 ## Phase 9 decisions
 
@@ -200,7 +205,7 @@
 - Redis is constrained to database 0 because RediSearch indexes do not support other databases. Logical concerns use `cache:`, `arq:`, `lock:`, and `rl:` prefixes.
 - Redis readiness issues `MODULE LIST`, requires a `search` module, and recognizes redis-py 5.2.1's parsed dictionary replies as well as raw key/value arrays.
 - Readiness checks run concurrently and each has a two-second timeout. Failure text reports the dependency and exception type without echoing arbitrary exception strings or URL credentials.
-- The pinned Qdrant image does not include curl or bash. A derived Qdrant image copies BusyBox from pinned `busybox:1.36.1` and uses its wget applet against Qdrant `/healthz`.
+- The pinned Qdrant image does not include curl or bash. A derived Qdrant image copies the static BusyBox binary from `busybox:1.36.1-uclibc` and uses its wget applet against Qdrant `/healthz`, avoiding a dependency on the base image's glibc runtime.
 - The request-ID ASGI wrapper surrounds the FastAPI app (rather than being inserted as inner Starlette middleware) so IDs remain bound while framework-level unhandled-error handlers log and respond.
 - `DATABASE_URL`, `REDIS_URL`, `QDRANT_URL`, and all API key values use `SecretStr`; required-setting validation reports field names without echoing input values.
 - The worker is an async idle process that waits on SIGINT/SIGTERM; ARQ task processing and worker settings are deferred to a later phase.
@@ -229,7 +234,7 @@ Container image tags:
 
 - `postgres:16.6-bookworm`
 - `redis/redis-stack-server:7.4.0-v8`
-- Qdrant base `qdrant/qdrant:v1.12.1`, with health probe from `busybox:1.36.1`
+- Qdrant base `qdrant/qdrant:v1.12.1`, with a static health probe from `busybox:1.36.1-uclibc`
 - Backend base `python:3.12.7-slim-bookworm`; uv 0.13.14 and Git package `1:2.39.5-0+deb12u3`
 
 ## Verification results
@@ -329,7 +334,19 @@ Latest full local checks (executed from the repository root, 2026-12-10):
 - Frontend checks were rerun: lint, TypeScript, client-secret scan, production build, and npm audit passed; Vitest reported 6 files / 30 tests and `npm audit --audit-level=high` found 0 vulnerabilities.
 - `scripts/eval_gate.py` passed against the exact pinned Flask 3.1.3 checkout (`22d924701a6ae2e4cd01e9a15bbaf3946094af65`): 50 questions, canonical dataset SHA-256 `38946dfc0d009f20f01e6075197c417bdbcc0d86fc45e1a854f55470d79dcf37`, `measured_quality_checked=false`, and `human_review_complete=false`. The gate explicitly reports all 50 labels unreviewed.
 - Added offline tests for schema-2 saved-report completeness, hashable split validation, answerability agreement, and SSE load-test response minimization. The reports created in test fixtures are synthetic test inputs only; none were written to `evals/results/` or used in `docs/eval-report.md`.
-- CI now lints/formats/type-checks root scripts and has a clean-clone Compose smoke step, but the workflow itself has not run for this workspace branch. Docker/Compose is not installed here, so image builds, real-service integration, the clean-clone smoke, and a live async HTTPX load test remain unverified. No live benchmark JSON exists, so saved-result Markdown rendering was not run.
+- At this 2026-12-10 offline-verification checkpoint, CI had not yet run for the branch and Docker/Compose was unavailable locally; this was a historical status and is superseded by the successful GitHub Actions run recorded below. The live async HTTPX load test and saved-result Markdown rendering still require a real service run and saved benchmark artifact.
+
+### Latest GitHub Actions verification
+
+The latest successful workflow run is [48986286284](https://github.com/alok-ti/Hybrid-RAG-Automated-Evaluation/actions/runs/48986286284) on commit `4e0f091` (`Run evaluation gate in backend environment`). All five jobs passed:
+
+- Backend lint, type checks, and unit tests.
+- Evaluation dataset/source-span and provenance gate.
+- Frontend checks, production build, client-secret scan, and dependency audit.
+- Real Postgres, Redis Stack, and Qdrant integration.
+- Docker image builds, Compose configuration, and clean-clone Compose smoke.
+
+The CI fixes on this branch also reclaim runner/build-cache disk space, avoid rebuilding already-built images in the Compose smoke, use the static uClibc BusyBox Qdrant probe, run the client-secret scan after the production build, and execute the evaluation gate inside the backend environment. This CI evidence does not cover live embedding/reranker/LLM/RAGAS acceptance, actual benchmark/calibration results, cache/load measurements, or human review of the dataset.
 
 ## Unverified checks and environment limitations
 
@@ -347,4 +364,4 @@ QDRANT_TEST_URL=http://localhost:6333 RUN_PHASE1_ACCEPTANCE=1 uv run --locked py
 
 ## Remaining acceptance and scope
 
-Phases 0–9 implementation is present on the active branch. Phase 9 offline verification passed: backend Ruff check/format across 168 files, mypy across 94 app/script sources, and `363 passed, 7 skipped` backend tests; the frontend passed lint, typecheck, 30 tests, production build, client-secret scan, and npm audit (0 vulnerabilities). The evaluation gate passed against the pinned Flask checkout and explicitly reports that all 50 labels remain unreviewed. The CI workflow now covers root scripts and includes a clean-clone Compose smoke job, but that workflow has not run for this workspace branch. Full locked application verification under Python 3.12, real Postgres/Redis/Qdrant tests, Docker builds/Compose startup, clean-clone E2E, and the live async query load test remain pending because Python 3.12/uv and Docker are unavailable here. No pinned ingestion, live dense/hybrid/reranked benchmark, RAGAS judge/generation run, saved Phase 3 A/B report, threshold calibration, Redis Stack cache-latency measurement, or authenticated API/worker service flow has been run. Keep `docs/eval-report.md` as a no-metrics placeholder until a real `evals/results/phase3-ab.json` is saved; do not report unmeasured retrieval, answer-quality, calibration, or latency metrics, and do not treat the 50 unreviewed gold labels as human-verified.
+Phases 0–9 implementation is present on the active branch. Latest GitHub Actions run [48986286284](https://github.com/alok-ti/Hybrid-RAG-Automated-Evaluation/actions/runs/48986286284) on `4e0f091` passed all five jobs, including real Postgres/Redis/Qdrant integration and the Docker/Compose clean-clone smoke. The offline gate confirms all 50 golden labels remain unreviewed. Still outstanding are the opt-in local-model ingestion acceptance, live dense/hybrid/reranked benchmark and saved report, dev-only threshold calibration from that real report, live LLM/RAGAS evaluation flow, cache/load measurements, and authenticated end-to-end management flow. This workspace currently has no Docker Engine or `uv`, so those local service/model runs could not be performed here. Keep `docs/eval-report.md` as a no-metrics placeholder until a real `evals/results/phase3-ab.json` exists; do not report unmeasured retrieval, answer-quality, calibration, or latency metrics, and do not treat the 50 unreviewed gold labels as human-verified. Public deployment also remains blocked until the external authentication/authorization boundary described in `docs/audit-report.md` (A-02) is resolved.
